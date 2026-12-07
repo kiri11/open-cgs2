@@ -58,7 +58,7 @@ that file.
 | `/opt/open-cgs2/` | The programs, scripts and screen. On firmware with a read-only root this is `/oem/open-cgs2/opt/open-cgs2/`, mounted over `/opt` at boot. |
 | `/userdata/open-cgs2/` | `config.json`, logs, sensor history and saved state. |
 | `/etc/init.d/S50launcher` | One line: the stock start script is sourced through `boot.sh` while `/opt/open-cgs2/boot.sh` exists. On read-only firmware, `/oem/bin/start.sh` instead, with the stock script moved to `/oem/bin/start-stock.sh`. |
-| `/etc/init.d/S50usbdevice`, `/adb_keys` | Key-only ADB: adbd checks keys against `/adb_keys`, with `adbd-auth.so` preloaded (the firmware's adbd crashes verifying a key without it). Skipped with `--open-adb` and on read-only firmware. |
+| `/etc/init.d/S50usbdevice`, `/adb_keys` | Key-only ADB while open-cgs2 runs: adbd checks keys against `/adb_keys`, with `adbd-auth.so` preloaded (the firmware's adbd crashes verifying a key without it). A stock boot leaves ADB open as the firmware has it, so a lost key is not a locked device. Skipped with `--open-adb` and on read-only firmware. |
 | `/etc/resolv.conf.tail` | Removed: it adds about fifteen public DNS servers after your router's. |
 | `/etc/dhcpcd.conf` | `nogateway` in LAN-only mode. |
 
@@ -91,8 +91,10 @@ Each boot counts itself in `/userdata/open-cgs2/bootcount`; the supervisor reset
 
 - `/userdata/open-cgs2/stock` exists (the kill switch),
 - Settings → **Restart into stock firmware** asked for one stock boot,
-- or open-cgs2 failed to come up three boots in a row. Without ADB, power-cycle the device within a
-  minute of boot three times in a row.
+- or open-cgs2 failed to come up three boots in a row: `sensord`, and the screen once there is a
+  config, did not stay up for a minute. Without ADB, power-cycle the device within a minute of
+  boot three times in a row. A stock boot has ADB open again, which is also the way back in after
+  losing the installer's key.
 
 A boot that is not healthy after 5 minutes reboots, and `sensord` feeds the hardware watchdog, so
 a device that hangs restarts by itself. Back to open-cgs2 after the kill switch:

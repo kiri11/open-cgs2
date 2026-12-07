@@ -1,7 +1,8 @@
 #!/bin/sh
 # Keeps sensord, the screen (panel and qmlscene), wpa_supplicant, dhcpcd and, on firmware without
 # one, ntpd running, restarts Wi-Fi while the router stays silent for NET_TIMEOUT seconds and marks
-# the boot healthy (bootcount=0) once sensord has stayed up for HEALTHY_AFTER seconds.
+# the boot healthy (bootcount=0) once sensord, and the screen when there is a config for it, have
+# stayed up for HEALTHY_AFTER seconds.
 . /etc/profile
 
 STATE=/userdata/open-cgs2
@@ -62,6 +63,13 @@ start_screen() {
   screen_since=$(now)
 }
 
+# A screen that keeps crashing is not a healthy boot either: after three such boots the stock
+# firmware comes up instead of a black screen. Without a config there is no screen to wait for.
+screen_healthy() {
+  [ -x $OPT/panel ] && [ -f $STATE/config.json ] || return 0
+  pidof panel >/dev/null && pidof qmlscene >/dev/null && [ $screen_since != 0 ] && [ $((t - screen_since)) -ge $HEALTHY_AFTER ]
+}
+
 log "supervisor started, mode $(cat /run/open-cgs2-mode 2>/dev/null)"
 screen_since=0
 sensord_since=$(now)
@@ -83,7 +91,7 @@ while :; do
       sleep 60
     fi
     start_sensord
-  elif [ "$(cat $STATE/bootcount 2>/dev/null)" != 0 ] && [ $((t - sensord_since)) -ge $HEALTHY_AFTER ]; then
+  elif [ "$(cat $STATE/bootcount 2>/dev/null)" != 0 ] && [ $((t - sensord_since)) -ge $HEALTHY_AFTER ] && screen_healthy; then
     echo 0 > $STATE/bootcount
     sync
     log "healthy"
