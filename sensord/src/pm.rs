@@ -116,7 +116,7 @@ impl Settings {
     fn save(&self) {
         let window = self.window.map_or(String::new(), |w| format!("window={}-{}\n", hhmm(w.from), hhmm(w.until)));
         let text = format!("enabled={}\nnight={}\nuntil={}\n{window}", self.enabled as u8, self.night as u8, self.until);
-        if let Err(e) = fs::write(state("pm.state"), text) {
+        if let Err(e) = crate::persist(&state("pm.state"), &text) {
             log(format!("pm: saving settings: {e}"));
         }
     }

@@ -91,11 +91,12 @@ pub fn sht(d: &mut Dev) -> io::Result<(f32, f32)> {
     Ok((celsius(w[0]), (-6.0 + 125.0 * w[1] as f32 / 65535.0).clamp(0.0, 100.0)))
 }
 
-/// OPT3004 illuminance (lux) from a single conversion, keeping the configured range and time.
+/// OPT3004 illuminance (lux) from a single 100 ms conversion, keeping the configured range. The
+/// 800 ms conversion would hold up the sensor loop past its one-second VOC step.
 pub fn lux(d: &mut Dev) -> io::Result<f32> {
-    let c = (d.register(0x01)? & !0x0600) | 0x0200;
+    let c = (d.register(0x01)? & !0x0e00) | 0x0200;
     d.0.write_all(&[0x01, (c >> 8) as u8, c as u8])?;
-    ms(if c & 0x0800 != 0 { 880 } else { 110 });
+    ms(110);
     let r = d.register(0x00)?;
     Ok(0.01 * (1u32 << (r >> 12)) as f32 * (r & 0xfff) as f32)
 }
