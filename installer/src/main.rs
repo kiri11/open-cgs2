@@ -123,6 +123,11 @@ impl Layout {
     }
 }
 
+/// `s` quoted for sh.
+fn quote(s: &str) -> String {
+    format!("'{}'", s.replace('\'', r"'\''"))
+}
+
 fn mode(path: &str) -> u32 {
     if path.ends_with(".sh") || path.ends_with("/panel") || path.ends_with("/sensord") { 0o755 } else { 0o644 }
 }
@@ -185,14 +190,29 @@ pub fn install(d: &mut Device, bundle: &Bundle, o: &Options) -> Result<(), Strin
         if !o.open_adb {
             let public = key::public()?;
             keep_original(d, "/etc/init.d/S50usbdevice")?;
-            d.sh(&format!("touch /adb_keys; grep -qF '{0}' /adb_keys || echo '{0}' >> /adb_keys", public.split(' ').next().unwrap()))?;
-            d.sh(r#"grep -q adbd-auth /etc/init.d/S50usbdevice || sed -i 's#^\([[:space:]]*\)start-stop-daemon --start --quiet --background --exec /usr/bin/adbd#\1ADBD_RSA_AUTH_ENABLE=1 LD_PRELOAD=/opt/open-cgs2/adbd-auth.so start-stop-daemon --start --quiet --background --exec /usr/bin/adbd#' /etc/init.d/S50usbdevice"#)?;
-            println!("  ADB now only accepts this PC's key ({})", key::path().display());
+            let k = quote(public.split(' ').next().unwrap());
+            d.sh(&format!("touch /adb_keys; grep -qF {k} /adb_keys || echo {k} >> /adb_keys"))?;
+            // Key-only in open-cgs2 mode only: a stock boot (the kill switch, or three failed boots
+            // in a row, which power cycles can force) leaves ADB open, so a lost key never locks
+            // the device for good. S50launcher, which writes the mode, runs before S50usbdevice.
+            // Patched from the original each time, so an older patch is replaced.
+            d.sh(&format!("cp -p {STATE}/orig/etc/init.d/S50usbdevice /etc/init.d/S50usbdevice"))?;
+            d.sh(r#"sed -i 's#^\([[:space:]]*\)start-stop-daemon --start --quiet --background --exec /usr/bin/adbd$#\1if [ "$(cat /run/open-cgs2-mode 2>/dev/null)" = open-cgs2 ]; then ADBD_RSA_AUTH_ENABLE=1 LD_PRELOAD=/opt/open-cgs2/adbd-auth.so start-stop-daemon --start --quiet --background --exec /usr/bin/adbd; else start-stop-daemon --start --quiet --background --exec /usr/bin/adbd; fi#' /etc/init.d/S50usbdevice"#)?;
+            if !d.test("grep -q adbd-auth /etc/init.d/S50usbdevice") {
+                return Err("could not set up key-only ADB in /etc/init.d/S50usbdevice".into());
+            }
+            println!("  ADB now only accepts this PC's key ({}) while open-cgs2 runs", key::path().display());
+            if o.ssh_key.is_none() {
+                println!("  Keep that key: without it, getting back in takes a stock boot (three power cycles within a minute of boot)");
+            }
+        } else if d.test(&format!("[ -e {STATE}/orig/etc/init.d/S50usbdevice ]")) {
+            d.sh(&format!("cp -p {STATE}/orig/etc/init.d/S50usbdevice /etc/init.d/S50usbdevice"))?;
         }
     }
     if let Some(k) = &o.ssh_key {
         let root = layout.root();
-        d.sh(&format!("mkdir -p {root}/.ssh && chmod 700 {root}/.ssh && touch {root}/.ssh/authorized_keys && (grep -qF '{0}' {root}/.ssh/authorized_keys || echo '{0}' >> {root}/.ssh/authorized_keys) && chmod 600 {root}/.ssh/authorized_keys", k.trim()))?;
+        let k = quote(k.trim());
+        d.sh(&format!("mkdir -p {root}/.ssh && chmod 700 {root}/.ssh && touch {root}/.ssh/authorized_keys && (grep -qF {k} {root}/.ssh/authorized_keys || echo {k} >> {root}/.ssh/authorized_keys) && chmod 600 {root}/.ssh/authorized_keys"))?;
     }
     println!("Installed. It starts on the next boot.");
     Ok(())
@@ -432,6 +452,12 @@ mod tests {
         assert!(names.contains(&"weather".to_string()) && names.contains(&"path".to_string()));
         assert_eq!(mode("open-cgs2/panel"), 0o755);
         assert_eq!(mode("open-cgs2/ui/qml/main.qml"), 0o644);
+    }
+
+    #[test]
+    fn quotes_for_sh() {
+        assert_eq!(quote("ssh-ed25519 AAAA me@host"), "'ssh-ed25519 AAAA me@host'");
+        assert_eq!(quote("it's"), r"'it'\''s'");
     }
 
     #[test]
