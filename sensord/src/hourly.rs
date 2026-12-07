@@ -110,18 +110,32 @@ pub fn first_time(path: &str) -> Option<i64> {
     lines.nth(1)?.split(',').next()?.parse().ok()
 }
 
-/// The start of the last hour written, from the newest year's file.
-fn last_hour() -> Option<i64> {
-    let newest = fs::read_dir(DIR)
+/// The start of the last hour written before `until`, from the newest year's file up to that
+/// year. Rows from a clock that once ran ahead (a year file, or hours, in the future) are passed
+/// over, so they do not stop the history until that time comes.
+fn last_hour(until: i64) -> Option<i64> {
+    last_hour_in(DIR, until)
+}
+
+fn last_hour_in(dir: &str, until: i64) -> Option<i64> {
+    let newest = fs::read_dir(dir)
         .ok()?
         .filter_map(|e| e.ok()?.file_name().to_str()?.strip_suffix(".csv")?.parse::<i64>().ok())
+        .filter(|y| *y <= year(until))
         .max()?;
-    let mut f = File::open(format!("{DIR}/{newest}.csv")).ok()?;
+    let mut f = File::open(format!("{dir}/{newest}.csv")).ok()?;
     let len = f.metadata().ok()?.len();
+    let times = |text: &str| text.lines().filter_map(|l| l.split(',').next()?.parse::<i64>().ok()).filter(|t| *t < until).max();
     f.seek(SeekFrom::Start(len.saturating_sub(4096))).ok()?;
     let mut text = String::new();
     f.read_to_string(&mut text).ok()?;
-    text.lines().filter_map(|l| l.split(',').next()?.parse::<i64>().ok()).last()
+    times(&text).or_else(|| {
+        // The tail is all ahead of the clock: look through the whole year.
+        f.seek(SeekFrom::Start(0)).ok()?;
+        let mut all = String::new();
+        f.read_to_string(&mut all).ok()?;
+        times(&all)
+    })
 }
 
 fn free_bytes(path: &str) -> Option<u64> {
@@ -163,7 +177,7 @@ pub fn update(now: i64) {
     if low {
         return;
     }
-    let from = last_hour().map_or(MIN_TIME, |h| (h + 3600).max(MIN_TIME));
+    let from = last_hour(until).map_or(MIN_TIME, |h| (h + 3600).max(MIN_TIME));
     let mut hours = BTreeMap::new();
     if from < until {
         if first_time(CSV).is_none_or(|t| t > from) {
@@ -196,6 +210,19 @@ mod tests {
         let lines: Vec<String> = hours.iter().map(|(s, h)| line(*s, h)).collect();
         assert_eq!(lines, vec!["3600,2,22,21.5,22.5,41,40,42,1000,900,1100,70,70,70,3.5,3,4,5,5,5,6,6,6"]);
         assert_eq!(header().split(',').count(), lines[0].split(',').count());
+    }
+
+    #[test]
+    fn a_clock_that_ran_ahead_does_not_stop_the_history() {
+        let dir = std::env::temp_dir().join(format!("hourly-{}", std::process::id()));
+        fs::create_dir_all(&dir).unwrap();
+        let d = dir.to_str().unwrap();
+        let h = header();
+        // 2026 has hours up to 1 Jan 2026 02:00 and one row from later in the year; 2040 exists.
+        fs::write(format!("{d}/2026.csv"), format!("{h}\n1767225600,1\n1767229200,1\n1798761600,1\n")).unwrap();
+        fs::write(format!("{d}/2040.csv"), format!("{h}\n2209075200,1\n")).unwrap();
+        assert_eq!(last_hour_in(d, 1767240000), Some(1767229200));
+        fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]

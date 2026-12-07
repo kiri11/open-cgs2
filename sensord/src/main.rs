@@ -21,13 +21,15 @@ use std::io::{self, Write};
 use std::os::fd::AsRawFd;
 use std::process::Command;
 use std::sync::atomic::{AtomicBool, AtomicI64, AtomicU64, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::{mpsc, Arc, Mutex};
 use std::thread;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 const MODELS: &str = "/qingping/etc/models.ini";
 const APP_STATE: &str = "/qingping/etc/temp_fix.ini";
 const BATTERY: &str = "/sys/class/power_supply/battery";
+/// Supplies whose `online` says the device is plugged in.
+const EXTERNAL: [&str; 2] = ["/sys/class/power_supply/ac/online", "/sys/class/power_supply/usb/online"];
 const WATCHDOG: &str = "/dev/watchdog";
 pub const STATE_DIR: &str = "/userdata/open-cgs2";
 pub const RUN_DIR: &str = "/run/open-cgs2";
@@ -78,6 +80,18 @@ pub fn replace(path: &str, text: &str) -> io::Result<()> {
     let tmp = format!("{path}.tmp");
     fs::write(&tmp, text)?;
     fs::rename(tmp, path)
+}
+
+/// Like `replace`, and on the flash before it returns: /userdata is ext2, with no journal, so a
+/// power cut right after a plain rename can leave an empty file in place of the old one.
+pub fn persist(path: &str, text: &str) -> io::Result<()> {
+    let tmp = format!("{path}.tmp");
+    let mut f = fs::File::create(&tmp)?;
+    f.write_all(text.as_bytes())?;
+    f.sync_all()?;
+    fs::rename(&tmp, path)?;
+    let dir = std::path::Path::new(path).parent().unwrap_or(std::path::Path::new("/"));
+    fs::File::open(dir)?.sync_all()
 }
 
 pub fn battery() -> trh::Battery {
@@ -246,13 +260,13 @@ fn start_voc() -> (voc::Voc, Option<voc::Warmup>) {
 fn save(shared: &Shared) {
     let voc = shared.voc_state.lock().unwrap().clone();
     if !voc.is_empty() {
-        if let Err(e) = replace(&state("voc.state"), &voc) {
+        if let Err(e) = persist(&state("voc.state"), &voc) {
             log(format!("saving the VOC baseline: {e}"));
         }
     }
     let trh = *shared.trh_state.lock().unwrap();
     if let Some(s) = trh {
-        if let Err(e) = replace(&state("trh.state"), &s.text()) {
+        if let Err(e) = persist(&state("trh.state"), &s.text()) {
             log(format!("saving the temperature state: {e}"));
         }
     }
@@ -272,6 +286,16 @@ fn open_watchdog() -> Option<fs::File> {
         Err(e) => {
             log(format!("{WATCHDOG}: {e}"));
             None
+        }
+    }
+}
+
+/// Stops the watchdog on the way out of a planned stop: the supervisor or an update restarts
+/// sensord, and the device should not reboot if that takes longer than the timeout.
+fn close_watchdog(f: Option<fs::File>) {
+    if let Some(mut f) = f {
+        if let Err(e) = f.write_all(b"V").and_then(|_| f.flush()) {
+            log(format!("{WATCHDOG}: {e}"));
         }
     }
 }
@@ -358,15 +382,46 @@ pub fn status(r: &Readings, bat: &trh::Battery) -> Value {
     })
 }
 
+/// Whether a charger or USB power is connected; false when the supplies cannot be read.
+fn plugged_in() -> bool {
+    EXTERNAL.iter().any(|p| read(p).as_deref() == Some("1"))
+}
+
+/// Whether the battery's capacity and status could both be read this time.
+fn battery_known() -> bool {
+    read_num::<i32>(&format!("{BATTERY}/capacity")).is_some() && read(&format!("{BATTERY}/status")).is_some_and(|s| !s.is_empty())
+}
+
 /// The app powers off below 20% raw (1% shown) when not charging; this does the same once a few
-/// readings agree.
-fn low_battery(bat: &trh::Battery, count: &mut u32) -> bool {
-    if !bat.charging() && bat.capacity < 20 {
+/// readings agree. A battery that cannot be read, or a device on external power, never counts:
+/// a sysfs hiccup or a dead cell must not turn off a plugged-in unit.
+fn low_battery(bat: &trh::Battery, known: bool, plugged: bool, count: &mut u32) -> bool {
+    if known && !plugged && !bat.charging() && bat.capacity < 20 {
         *count += 1;
     } else {
         *count = 0;
     }
     *count >= 10
+}
+
+/// Work that may block for a while (reading the whole minute log, hwclock), done away from the
+/// loop that feeds the watchdog.
+enum Slow {
+    Hourly(i64),
+    Rtc,
+}
+
+fn slow_worker(rx: mpsc::Receiver<Slow>) {
+    for job in rx {
+        match job {
+            Slow::Hourly(t) => hourly::update(t),
+            Slow::Rtc => {
+                if let Err(e) = Command::new("hwclock").args(["-w", "-u"]).status() {
+                    log(format!("hwclock: {e}"));
+                }
+            }
+        }
+    }
 }
 
 fn main() {
@@ -386,8 +441,15 @@ fn main() {
         trh_state: Mutex::new(None),
         heartbeat: AtomicU64::new(0),
     });
-    let mut watchdog = open_watchdog();
     let (trh, (voc, warmup)) = (start_trh(), start_voc());
+    // Opened only once start-up has passed everything that can fail, so a sensord that cannot
+    // start is restarted by the supervisor instead of rebooting the device.
+    let mut watchdog = open_watchdog();
+    let slow = {
+        let (tx, rx) = mpsc::channel();
+        thread::spawn(move || slow_worker(rx));
+        tx
+    };
     {
         let shared = shared.clone();
         thread::spawn(move || sensors::run(shared, trh, voc, warmup));
@@ -409,6 +471,7 @@ fn main() {
         thread::sleep(next.saturating_duration_since(Instant::now()));
         if STOP.load(Ordering::Relaxed) {
             save(&shared);
+            close_watchdog(watchdog.take());
             log("sensord stopped");
             return;
         }
@@ -438,17 +501,15 @@ fn main() {
         if second % 60 == 0 {
             let backlight = read_num(sensors::BACKLIGHT).unwrap_or(0);
             append_csv(&csv_row(&shared.readings.lock().unwrap(), &bat, backlight));
-            hourly::update(now());
+            let _ = slow.send(Slow::Hourly(now()));
         }
         if second % SAVE_EVERY == 0 {
             save(&shared);
         }
         if second % RTC_EVERY == 60 {
-            if let Err(e) = Command::new("hwclock").args(["-w", "-u"]).status() {
-                log(format!("hwclock: {e}"));
-            }
+            let _ = slow.send(Slow::Rtc);
         }
-        if low_battery(&bat, &mut flat) {
+        if low_battery(&bat, battery_known(), plugged_in(), &mut flat) {
             log("battery empty, powering off");
             save(&shared);
             pm::power(false);
@@ -473,6 +534,33 @@ mod tests {
         assert!((ini.float("LAST_POWEROFF_HUM").unwrap() - 65.4).abs() < 1e-4);
         assert!((ini.float("LAST_POWEROFF_TEMP_RAW").unwrap() - 22.3).abs() < 1e-4);
         assert_eq!(ini.float("LAST_POWEROFF_AVG_LIGHTNESS"), Some(296.0));
+    }
+
+    #[test]
+    fn low_battery_needs_a_known_reading_and_no_charger() {
+        let low = trh::Battery { status: "Discharging".into(), current_ma: -300.0, capacity: 10 };
+        let mut n = 0;
+        assert!((0..10).map(|_| low_battery(&low, true, false, &mut n)).last().unwrap());
+        let mut n = 0;
+        assert!(!(0..20).any(|_| low_battery(&low, false, false, &mut n)), "unreadable battery");
+        let mut n = 0;
+        assert!(!(0..20).any(|_| low_battery(&low, true, true, &mut n)), "on external power");
+        let unread = trh::Battery { status: String::new(), current_ma: 0.0, capacity: 0 };
+        let mut n = 0;
+        assert!(!(0..20).any(|_| low_battery(&unread, false, false, &mut n)));
+    }
+
+    #[test]
+    fn persist_replaces_the_whole_file() {
+        let dir = std::env::temp_dir().join(format!("sensord-persist-{}", std::process::id()));
+        fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("x.state");
+        let path = path.to_str().unwrap();
+        persist(path, "one").unwrap();
+        persist(path, "two").unwrap();
+        assert_eq!(fs::read_to_string(path).unwrap(), "two");
+        assert!(fs::metadata(format!("{path}.tmp")).is_err());
+        fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]

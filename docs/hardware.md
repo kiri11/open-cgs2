@@ -86,10 +86,15 @@ device has stood outdoors for a few minutes; the sensor must have measured for 3
 
 ### Watchdog, battery and clock
 
-`sensord` holds `/dev/watchdog` open and writes to it every second while its sensor thread keeps
-going; if that thread stalls for 60 seconds the watchdog reboots the device. It powers off, saving
-its state first, once the battery is below 20% (shown as 1%, the stock threshold) while not
-charging, and copies the system clock, which NTP sets, to the RTC every 6 hours.
+`sensord` opens `/dev/watchdog` once it has started up and writes to it every second while its
+sensor thread keeps going; if that thread stalls for 60 seconds, or every sensor on bus 1 has
+failed for a few minutes (a stuck bus, which only a power cycle clears), the watchdog reboots the
+device. A planned stop closes the watchdog, so a restart by the supervisor or an update never
+reboots. It powers off, saving its state first, once the battery is below 20% (shown as 1%, the
+stock threshold) while not charging, but only when the battery reads correctly and no charger or
+USB power is connected. It copies the system clock, which NTP sets, to the RTC every 6 hours, and
+does that and the hourly summaries in a thread of their own, away from the watchdog. State files
+are written to the flash before they replace the old ones.
 
 ### Files
 
