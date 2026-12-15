@@ -26,7 +26,7 @@ Rectangle {
     property bool calibrating: false
     property var calibratedBefore: null
     property string calibrationNote: ""
-    readonly property var wifi: info.wifi || ({})
+    readonly property var wifi: info.wifi || ({ connected: false })
     readonly property var calibration: info.calibration || ({})
     readonly property int outdoorPpm: 420
     readonly property var adjust: info.adjust || ({})
