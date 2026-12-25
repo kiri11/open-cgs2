@@ -5,7 +5,7 @@
 use crate::{log, CSV, MIN_TIME};
 use std::collections::BTreeMap;
 use std::fs::{self, File, OpenOptions};
-use std::io::{BufRead, BufReader, Read, Seek, SeekFrom, Write};
+use std::io::{BufRead, BufReader, Write};
 use std::sync::atomic::{AtomicBool, AtomicI64, Ordering};
 
 const DIR: &str = "/userdata/open-cgs2/hourly";
@@ -110,31 +110,24 @@ pub fn first_time(path: &str) -> Option<i64> {
     lines.nth(1)?.split(',').next()?.parse().ok()
 }
 
-/// The start of the last hour written before `until`, from the newest year's file up to that
-/// year. Rows from a clock that once ran ahead (a year file, or hours, in the future) are passed
-/// over, so they do not stop the history until that time comes.
+/// The start of the last hour written before `until`. Rows from a clock that once ran ahead (a year
+/// file, or hours, in the future) are passed over, so they do not stop the history until that time
+/// comes.
 fn last_hour(until: i64) -> Option<i64> {
     last_hour_in(DIR, until)
 }
 
 fn last_hour_in(dir: &str, until: i64) -> Option<i64> {
-    let newest = fs::read_dir(dir)
+    let mut years: Vec<i64> = fs::read_dir(dir)
         .ok()?
-        .filter_map(|e| e.ok()?.file_name().to_str()?.strip_suffix(".csv")?.parse::<i64>().ok())
+        .filter_map(|e| e.ok()?.file_name().to_str()?.strip_suffix(".csv")?.parse().ok())
         .filter(|y| *y <= year(until))
-        .max()?;
-    let mut f = File::open(format!("{dir}/{newest}.csv")).ok()?;
-    let len = f.metadata().ok()?.len();
-    let times = |text: &str| text.lines().filter_map(|l| l.split(',').next()?.parse::<i64>().ok()).filter(|t| *t < until).max();
-    f.seek(SeekFrom::Start(len.saturating_sub(4096))).ok()?;
-    let mut text = String::new();
-    f.read_to_string(&mut text).ok()?;
-    times(&text).or_else(|| {
-        // The tail is all ahead of the clock: look through the whole year.
-        f.seek(SeekFrom::Start(0)).ok()?;
-        let mut all = String::new();
-        f.read_to_string(&mut all).ok()?;
-        times(&all)
+        .collect();
+    years.sort_unstable();
+    years.into_iter().rev().find_map(|y| {
+        let bytes = fs::read(format!("{dir}/{y}.csv")).ok()?;
+        let text = String::from_utf8_lossy(&bytes);
+        text.lines().filter_map(|l| l.split(',').next()?.parse().ok()).filter(|t| (MIN_TIME..until).contains(t)).max()
     })
 }
 
@@ -218,10 +211,13 @@ mod tests {
         fs::create_dir_all(&dir).unwrap();
         let d = dir.to_str().unwrap();
         let h = header();
-        // 2026 has hours up to 1 Jan 2026 02:00 and one row from later in the year; 2040 exists.
-        fs::write(format!("{d}/2026.csv"), format!("{h}\n1767225600,1\n1767229200,1\n1798761600,1\n")).unwrap();
+        // 2026 has hours up to 1 Jan 02:00 and one from 31 Dec 23:00; 2040 exists.
+        fs::write(format!("{d}/2026.csv"), format!("{h}\n1767225600,1\n1767229200,1\n1798758000,1\n")).unwrap();
         fs::write(format!("{d}/2040.csv"), format!("{h}\n2209075200,1\n")).unwrap();
         assert_eq!(last_hour_in(d, 1767240000), Some(1767229200));
+        // The new year's file has only hours still to come: the year before has the last one.
+        fs::write(format!("{d}/2027.csv"), format!("{h}\n1803859200,1\n")).unwrap();
+        assert_eq!(last_hour_in(d, 1798765200), Some(1798758000));
         fs::remove_dir_all(&dir).unwrap();
     }
 
