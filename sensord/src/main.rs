@@ -224,8 +224,7 @@ fn load_config() -> Value {
     }
 }
 
-fn start_trh() -> trh::Trh {
-    let models = read(MODELS).and_then(|t| trh::Models::load(&t)).expect("load models.ini");
+fn start_trh(models: trh::Models) -> trh::Trh {
     let raw = sensors::temperature();
     let ours = read(&state("trh.state")).and_then(|t| trh::Saved::parse(&t));
     let saved = ours.or_else(|| Ini::read(APP_STATE).as_ref().and_then(app_saved));
@@ -274,7 +273,9 @@ fn save(shared: &Shared) {
     }
 }
 
-/// The hardware watchdog, opened once; it reboots the device if nothing writes to it in time.
+/// The hardware watchdog, opened once; it reboots the device if nothing writes to it in time. It
+/// stays armed when sensord exits, to reset a shutdown that hangs; the supervisor starts sensord
+/// again well within the timeout (21 s, the most the hardware can do).
 fn open_watchdog() -> Option<fs::File> {
     const WDIOC_GETTIMEOUT: libc::c_ulong = 0x80045707;
     match fs::OpenOptions::new().write(true).open(WATCHDOG) {
@@ -288,16 +289,6 @@ fn open_watchdog() -> Option<fs::File> {
         Err(e) => {
             log(format!("{WATCHDOG}: {e}"));
             None
-        }
-    }
-}
-
-/// Stops the watchdog on the way out of a planned stop: the supervisor or an update restarts
-/// sensord, and the device should not reboot if that takes longer than the timeout.
-fn close_watchdog(f: Option<fs::File>) {
-    if let Some(mut f) = f {
-        if let Err(e) = f.write_all(b"V").and_then(|_| f.flush()) {
-            log(format!("{WATCHDOG}: {e}"));
         }
     }
 }
@@ -445,10 +436,11 @@ fn main() {
         trh_state: Mutex::new(None),
         heartbeat: AtomicU64::new(0),
     });
-    let (trh, (voc, warmup)) = (start_trh(), start_voc());
-    // Opened only once start-up has passed everything that can fail, so a sensord that cannot
-    // start is restarted by the supervisor instead of rebooting the device.
+    let models = read(MODELS).and_then(|t| trh::Models::load(&t)).expect("load models.ini");
+    // Opened after the step that can fail, so a sensord that cannot start is restarted by the
+    // supervisor instead of rebooting the device, and before the first sensor read, which can hang.
     let mut watchdog = open_watchdog();
+    let (trh, (voc, warmup)) = (start_trh(models), start_voc());
     let slow = {
         let shared = shared.clone();
         let (tx, rx) = mpsc::channel();
@@ -476,7 +468,6 @@ fn main() {
         thread::sleep(next.saturating_duration_since(Instant::now()));
         if STOP.load(Ordering::Relaxed) {
             save(&shared);
-            close_watchdog(watchdog.take());
             log("sensord stopped");
             return;
         }
