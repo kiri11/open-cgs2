@@ -196,11 +196,9 @@ pub fn install(d: &mut Device, bundle: &Bundle, o: &Options) -> Result<(), Strin
             // in a row, which power cycles can force) leaves ADB open, so a lost key never locks
             // the device for good. S50launcher, which writes the mode, runs before S50usbdevice.
             // Patched from the original each time, so an older patch is replaced.
-            d.sh(&format!("cp -p {STATE}/orig/etc/init.d/S50usbdevice /etc/init.d/S50usbdevice"))?;
-            d.sh(r#"sed -i 's#^\([[:space:]]*\)start-stop-daemon --start --quiet --background --exec /usr/bin/adbd$#\1if [ "$(cat /run/open-cgs2-mode 2>/dev/null)" = open-cgs2 ]; then ADBD_RSA_AUTH_ENABLE=1 LD_PRELOAD=/opt/open-cgs2/adbd-auth.so start-stop-daemon --start --quiet --background --exec /usr/bin/adbd; else start-stop-daemon --start --quiet --background --exec /usr/bin/adbd; fi#' /etc/init.d/S50usbdevice"#)?;
-            if !d.test("grep -q adbd-auth /etc/init.d/S50usbdevice") {
-                return Err("could not set up key-only ADB in /etc/init.d/S50usbdevice".into());
-            }
+            let script = r#"s#^\([[:space:]]*\)start-stop-daemon --start --quiet --background --exec /usr/bin/adbd$#\1if [ "$(cat /run/open-cgs2-mode 2>/dev/null)" = open-cgs2 ]; then ADBD_RSA_AUTH_ENABLE=1 LD_PRELOAD=/opt/open-cgs2/adbd-auth.so start-stop-daemon --start --quiet --background --exec /usr/bin/adbd; else start-stop-daemon --start --quiet --background --exec /usr/bin/adbd; fi#"#;
+            d.sh(&format!("sed '{script}' {STATE}/orig/etc/init.d/S50usbdevice > /tmp/S50usbdevice && grep -q adbd-auth /tmp/S50usbdevice && cat /tmp/S50usbdevice > /etc/init.d/S50usbdevice"))
+                .map_err(|e| format!("could not set up key-only ADB in /etc/init.d/S50usbdevice: {e}"))?;
             println!("  ADB now only accepts this PC's key ({}) while open-cgs2 runs", key::path().display());
             if o.ssh_key.is_none() {
                 println!("  Keep that key: without it, getting back in takes a stock boot (three power cycles within a minute of boot)");

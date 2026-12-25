@@ -43,8 +43,9 @@ Please publish a fork and let me know if you do.
   calendar and meeting alerts, doorbell snapshots, an intercom between units, timers and alarms.
   Components turn on by themselves when Home Assistant has what they need.
 - **Extensible.** A component is a folder of QML and a small JSON file; many need no compiling.
-- **Locked down.** ADB accepts only your PC's key (stock: root to anyone on the network) and SSH
-  takes keys only (stock: root with a published password). LAN-only mode is one switch.
+- **Locked down.** While it runs, ADB accepts only your PC's key (stock: root to anyone on the
+  network) and SSH takes keys only (stock: root with a published password). LAN-only mode is one
+  switch.
 - **Safe to try.** It falls back to the stock firmware after three failed boots, Settings can
   restart into the stock firmware once, and uninstalling restores every file it changed.
 

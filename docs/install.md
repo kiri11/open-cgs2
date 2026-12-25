@@ -94,7 +94,8 @@ Each boot counts itself in `/userdata/open-cgs2/bootcount`; the supervisor reset
 - or open-cgs2 failed to come up three boots in a row: `sensord`, and the screen once there is a
   config, did not stay up for a minute. Without ADB, power-cycle the device within a minute of
   boot three times in a row. A stock boot has ADB open again, which is also the way back in after
-  losing the installer's key.
+  losing the installer's key. It gives root, and the Home Assistant token in `config.json`, to
+  anyone on the network until open-cgs2 runs again.
 
 A boot that is not healthy after 5 minutes reboots, and `sensord` feeds the hardware watchdog, so
 a device that hangs restarts by itself. Back to open-cgs2 after the kill switch:
