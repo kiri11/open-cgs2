@@ -95,12 +95,14 @@ pub fn persist(path: &str, text: &str) -> io::Result<()> {
 }
 
 pub fn battery() -> trh::Battery {
-    let capacity = read_num(&format!("{BATTERY}/capacity")).unwrap_or(0);
+    let capacity: Option<i32> = read_num(&format!("{BATTERY}/capacity"));
+    let status = read(&format!("{BATTERY}/status")).unwrap_or_default();
     let current: f64 = read_num(&format!("{BATTERY}/current_now")).unwrap_or(0.0);
     trh::Battery {
-        status: read(&format!("{BATTERY}/status")).unwrap_or_default(),
+        known: capacity.is_some(),
+        status,
         current_ma: format!("{:.2}", current / 1000.0).parse().unwrap_or(0.0),
-        capacity: if capacity > 100 { 66 } else { capacity },
+        capacity: capacity.map_or(0, |c| if c > 100 { 66 } else { c }),
     }
 }
 
@@ -380,16 +382,11 @@ fn plugged_in() -> bool {
     EXTERNAL.iter().any(|p| read(p).as_deref() == Some("1"))
 }
 
-/// Whether the battery's capacity and status could both be read this time.
-fn battery_known() -> bool {
-    read_num::<i32>(&format!("{BATTERY}/capacity")).is_some() && read(&format!("{BATTERY}/status")).is_some_and(|s| !s.is_empty())
-}
-
-/// The app powers off below 20% raw (1% shown) when not charging; this does the same once a few
+/// The app powers off below 20% raw (1% shown) when discharging; this does the same once a few
 /// readings agree. A battery that cannot be read, or a device on external power, never counts:
 /// a sysfs hiccup or a dead cell must not turn off a plugged-in unit.
-fn low_battery(bat: &trh::Battery, known: bool, plugged: bool, count: &mut u32) -> bool {
-    if known && !plugged && !bat.charging() && bat.capacity < 20 {
+fn low_battery(bat: &trh::Battery, plugged: bool, count: &mut u32) -> bool {
+    if bat.known && !plugged && bat.status == "Discharging" && bat.capacity < 20 {
         *count += 1;
     } else {
         *count = 0;
@@ -507,7 +504,7 @@ fn main() {
         if second % RTC_EVERY == 60 {
             let _ = slow.send(Slow::Rtc);
         }
-        if low_battery(&bat, battery_known(), plugged_in(), &mut flat) {
+        if low_battery(&bat, plugged_in(), &mut flat) {
             log("battery empty, powering off");
             save(&shared);
             pm::power(false);
@@ -536,16 +533,16 @@ mod tests {
 
     #[test]
     fn low_battery_needs_a_known_reading_and_no_charger() {
-        let low = trh::Battery { status: "Discharging".into(), current_ma: -300.0, capacity: 10 };
+        let low = trh::Battery { status: "Discharging".into(), current_ma: -300.0, capacity: 10, known: true };
         let mut n = 0;
-        assert!((0..10).map(|_| low_battery(&low, true, false, &mut n)).last().unwrap());
+        assert!((0..10).map(|_| low_battery(&low, false, &mut n)).last().unwrap());
         let mut n = 0;
-        assert!(!(0..20).any(|_| low_battery(&low, false, false, &mut n)), "unreadable battery");
-        let mut n = 0;
-        assert!(!(0..20).any(|_| low_battery(&low, true, true, &mut n)), "on external power");
-        let unread = trh::Battery { status: String::new(), current_ma: 0.0, capacity: 0 };
-        let mut n = 0;
-        assert!(!(0..20).any(|_| low_battery(&unread, false, false, &mut n)));
+        assert!(!(0..20).any(|_| low_battery(&low, true, &mut n)), "on external power");
+        for (status, known) in [("Discharging", false), ("", true), ("Unknown", true), ("Not charging", true)] {
+            let bat = trh::Battery { status: status.into(), current_ma: 0.0, capacity: 0, known };
+            let mut n = 9;
+            assert!(!low_battery(&bat, false, &mut n), "{status:?}, capacity read: {known}");
+        }
     }
 
     #[test]
@@ -564,7 +561,7 @@ mod tests {
     #[test]
     fn status_has_one_decimal() {
         let r = Readings { temperature: Some(21.1), humidity: Some(44.4), ..Default::default() };
-        let json = status(&r, &trh::Battery { status: "Charging".into(), current_ma: 0.0, capacity: 60 }).to_string();
+        let json = status(&r, &trh::Battery { status: "Charging".into(), current_ma: 0.0, capacity: 60, known: true }).to_string();
         assert!(json.contains(r#""temperature":21.1"#) && json.contains(r#""humidity":44.4"#), "{json}");
     }
 }

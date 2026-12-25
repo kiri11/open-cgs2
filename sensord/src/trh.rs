@@ -44,6 +44,8 @@ pub struct Battery {
     pub status: String,
     pub current_ma: f32,
     pub capacity: i32,
+    /// Whether the capacity could be read.
+    pub known: bool,
 }
 
 impl Battery {
@@ -406,7 +408,7 @@ mod tests {
     use crate::models::STOCK;
 
     fn on_battery() -> Battery {
-        Battery { status: "Discharging".into(), current_ma: -170.0, capacity: 44 }
+        Battery { status: "Discharging".into(), current_ma: -170.0, capacity: 44, known: true }
     }
 
     fn warm(brightness: i32) -> Trh {
