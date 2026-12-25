@@ -258,6 +258,8 @@ fn start_voc() -> (voc::Voc, Option<voc::Warmup>) {
 }
 
 fn save(shared: &Shared) {
+    static SAVING: Mutex<()> = Mutex::new(());
+    let _saving = SAVING.lock().unwrap();
     let voc = shared.voc_state.lock().unwrap().clone();
     if !voc.is_empty() {
         if let Err(e) = persist(&state("voc.state"), &voc) {
@@ -404,17 +406,19 @@ fn low_battery(bat: &trh::Battery, known: bool, plugged: bool, count: &mut u32) 
     *count >= 10
 }
 
-/// Work that may block for a while (reading the whole minute log, hwclock), done away from the
-/// loop that feeds the watchdog.
+/// Work that may block for a while (reading the whole minute log, hwclock, writing to the flash),
+/// done away from the loop that feeds the watchdog.
 enum Slow {
     Hourly(i64),
     Rtc,
+    Save,
 }
 
-fn slow_worker(rx: mpsc::Receiver<Slow>) {
+fn slow_worker(shared: Arc<Shared>, rx: mpsc::Receiver<Slow>) {
     for job in rx {
         match job {
             Slow::Hourly(t) => hourly::update(t),
+            Slow::Save => save(&shared),
             Slow::Rtc => {
                 if let Err(e) = Command::new("hwclock").args(["-w", "-u"]).status() {
                     log(format!("hwclock: {e}"));
@@ -446,8 +450,9 @@ fn main() {
     // start is restarted by the supervisor instead of rebooting the device.
     let mut watchdog = open_watchdog();
     let slow = {
+        let shared = shared.clone();
         let (tx, rx) = mpsc::channel();
-        thread::spawn(move || slow_worker(rx));
+        thread::spawn(move || slow_worker(shared, rx));
         tx
     };
     {
@@ -504,7 +509,7 @@ fn main() {
             let _ = slow.send(Slow::Hourly(now()));
         }
         if second % SAVE_EVERY == 0 {
-            save(&shared);
+            let _ = slow.send(Slow::Save);
         }
         if second % RTC_EVERY == 60 {
             let _ = slow.send(Slow::Rtc);
