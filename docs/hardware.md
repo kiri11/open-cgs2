@@ -89,15 +89,16 @@ device has stood outdoors for a few minutes; the sensor must have measured for 3
 
 `sensord` opens `/dev/watchdog` once it has read `models.ini` and writes to it every second while
 its sensor thread keeps going; if that thread stalls for 60 seconds, or every sensor on bus 1 has
-failed for a few minutes (a stuck bus, which only a power cycle clears), the watchdog reboots the
-device. The watchdog stays armed when `sensord` stops, so a shutdown that hangs is reset too; its
-timeout is 21 seconds, the most the hardware can do, and the supervisor restarts `sensord` in about
-5. Some firmware (4.5.6_0167) has the watchdog disabled, so there nothing resets the device. It
-powers off, saving its state first, once the battery is below 20% (shown as 1%, the stock threshold)
-while not charging, but only when the battery reads correctly and no charger or USB power is
-connected. It copies the system clock, which NTP sets, to the RTC every 6 hours, and does that, the
-hourly summaries and the regular saves in a thread of their own, away from the watchdog. State files
-are written to the flash before they replace the old ones.
+failed for 4 minutes (a stuck bus), the watchdog reboots the device. For a stuck bus it does so
+once, noted in `bus.reset` until a sensor answers again; if that does not help, the device goes on
+without those sensors. The watchdog stays armed when `sensord` stops, so a shutdown that hangs is
+reset too; its timeout is 21 seconds, the most the hardware can do, and the supervisor restarts
+`sensord` in about 5. Some firmware (4.5.6_0167) has the watchdog disabled, so there nothing resets
+the device. It powers off, saving its state first, once the battery is below 20% (shown as 1%, the
+stock threshold) while not charging, but only when the battery reads correctly and no charger or USB
+power is connected. It copies the system clock, which NTP sets, to the RTC every 6 hours, and does
+that, the hourly summaries and the regular saves in a thread of their own, away from the watchdog.
+State files are written to the flash before they replace the old ones.
 
 ### Files
 

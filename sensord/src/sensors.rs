@@ -22,8 +22,8 @@ const FRC_AFTER: Duration = Duration::from_secs(180);
 const CO2_STALE: u64 = 15;
 /// Reads in a row without a value before a reading is dropped, as in the app.
 const FAILURES: u32 = 5;
-/// Failures in a row, of every sensor on the bus at once, after which the bus is taken for stuck.
-const BUS_DEAD: u32 = 120;
+/// How long no sensor on the bus has answered before the bus is taken for stuck.
+const BUS_DEAD: Duration = Duration::from_secs(240);
 /// What the SGP40 is compensated with until the SCD40 has a sample: its defaults, 25 °C and 50%.
 const SGP_DEFAULT: (f32, f32) = (25.0, 50.0);
 /// The driver reported the OPT3004 at ten times its datasheet lux, presumably for its window;
@@ -92,21 +92,18 @@ pub fn temperature() -> Option<f32> {
     Dev::open(i2c::SHT).and_then(|mut d| i2c::sht(&mut d)).ok().map(|(t, _)| t)
 }
 
-/// Opens the four sensors on bus 1, retrying while the bus is missing. No heartbeat is given in
-/// the meantime, so a bus that never appears ends in the watchdog's reboot, not a crash loop.
+/// Opens the four sensors on bus 1, retrying for 30 s while the bus is missing. Giving up ends
+/// sensord before the supervisor takes the boot for healthy, so a bus that never appears leads to
+/// the stock firmware.
 fn open_all() -> (Dev, Dev, Dev, Dev) {
-    let mut logged = false;
+    let open = || Ok((Dev::open(i2c::SHT)?, Dev::open(i2c::OPT)?, Dev::open(i2c::SGP)?, Dev::open(i2c::SCD)?));
+    let start = Instant::now();
     loop {
-        match (Dev::open(i2c::SHT), Dev::open(i2c::OPT), Dev::open(i2c::SGP), Dev::open(i2c::SCD)) {
-            (Ok(a), Ok(b), Ok(c), Ok(d)) => return (a, b, c, d),
-            (Err(e), ..) | (_, Err(e), ..) | (_, _, Err(e), _) | (.., Err(e)) => {
-                if !logged {
-                    log(format!("/dev/i2c-1: {e}; retrying"));
-                    logged = true;
-                }
-                thread::sleep(Duration::from_secs(5));
-            }
+        let res: io::Result<_> = open();
+        if res.is_ok() || start.elapsed() > Duration::from_secs(30) {
+            return res.expect("open /dev/i2c-1");
         }
+        thread::sleep(Duration::from_secs(5));
     }
 }
 
@@ -115,10 +112,14 @@ pub fn run(shared: Arc<Shared>, mut trh: trh::Trh, mut voc: voc::Voc, mut warmup
     log(format!("sensors: {}", i2c::start()));
     let (mut sht_fail, mut light_fail, mut voc_fail) = (Failures::default(), Failures::default(), Failures::default());
     let mut scd_error = false;
-    let mut bus_logged = false;
+    let reset = state("bus.reset");
+    let mut was_reset = fs::metadata(&reset).is_ok();
+    let mut giving_up = false;
+    let mut answered = Instant::now();
     let mut compensation = SGP_DEFAULT;
     let mut co2_at = 0;
     let start = Instant::now();
+    let mut next = start;
     for second in 0u64.. {
         if let Some(ppm) = take_calibration() {
             calibrate(&mut scd, ppm, start.elapsed());
@@ -127,6 +128,7 @@ pub fn run(shared: Arc<Shared>, mut trh: trh::Trh, mut voc: voc::Voc, mut warmup
         let sample = i2c::scd_ready(&mut scd).and_then(|ready| if ready { i2c::scd(&mut scd).map(Some) } else { Ok(None) });
         // The SCD40 reports 0 ppm for a sample it could not measure: no reading, not 400 ppm.
         let sample = sample.map(|s| s.filter(|&(ppm, _, _)| ppm > 0.0));
+        let scd_answered = sample.is_ok();
         if let Ok(Some((ppm, t, h))) = sample {
             co2_at = second;
             scd_error = false;
@@ -205,16 +207,28 @@ pub fn run(shared: Arc<Shared>, mut trh: trh::Trh, mut voc: voc::Voc, mut warmup
             Err(e) if voc_fail.failed("SGP40", &e) => shared.readings.lock().unwrap().voc = None,
             Err(_) => {}
         }
-        // Every sensor failing at once is the bus, not a sensor: likely one holding SDA low, which
-        // only a power cycle clears. Stopping the heartbeat leaves that to the watchdog.
-        let bus_dead = sht_fail.0 > BUS_DEAD && light_fail.0 > BUS_DEAD && voc_fail.0 > BUS_DEAD && second - co2_at > BUS_DEAD as u64;
-        if !bus_dead {
-            shared.heartbeat.fetch_add(1, Ordering::Relaxed);
-        } else if !bus_logged {
-            log("every sensor on bus 1 is failing; leaving it to the watchdog");
+        if scd_answered || sht_fail.0 == 0 || light_fail.0 == 0 || voc_fail.0 == 0 {
+            answered = Instant::now();
+            giving_up = false;
+            if was_reset {
+                let _ = fs::remove_file(&reset);
+                was_reset = false;
+            }
         }
-        bus_logged = bus_dead;
-        let next = start + Duration::from_secs(second + 1);
+        // Every sensor failing at once is the bus, not a sensor: likely one holding SDA low. Stopping
+        // the heartbeat has the watchdog reset the device, but only once until a sensor answers
+        // again: when the reset does not help, the rest of the device should keep working.
+        if answered.elapsed() > BUS_DEAD && !was_reset {
+            giving_up = crate::persist(&reset, "").is_ok();
+            was_reset = true;
+            log(format!("every sensor on bus 1 is failing; {}", if giving_up { "leaving it to the watchdog" } else { "going on without them" }));
+        }
+        if !giving_up {
+            shared.heartbeat.fetch_add(1, Ordering::Relaxed);
+        }
+        // Rounds missed while reads timed out are not made up: the VOC index and the timers count
+        // rounds as seconds, and the SCD40 would be restarted before it has a sample.
+        next = (next + Duration::from_secs(1)).max(Instant::now());
         thread::sleep(next.saturating_duration_since(Instant::now()));
     }
 }

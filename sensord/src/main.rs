@@ -462,6 +462,7 @@ fn main() {
     let start = Instant::now();
     let mut shown = String::new();
     let (mut beat, mut beat_at) = (0, Instant::now());
+    let mut stalled = false;
     let mut flat = 0;
     for second in 1u64.. {
         let next = start + Duration::from_secs(second);
@@ -476,15 +477,16 @@ fn main() {
             (beat, beat_at) = (b, Instant::now());
         }
         if beat_at.elapsed() < Duration::from_secs(STALL) {
+            stalled = false;
             if let Some(f) = watchdog.as_mut() {
                 if let Err(e) = f.write_all(b"1").and_then(|_| f.flush()) {
                     log(format!("{WATCHDOG}: {e}"));
                 }
             }
-        } else if beat_at.elapsed().as_secs() == STALL {
+        } else if !stalled {
+            stalled = true;
             log("the sensors stopped updating, leaving the watchdog to reboot");
             save(&shared);
-            watchdog.take();
         }
         let bat = battery();
         let json = status(&shared.readings.lock().unwrap(), &bat).to_string();
