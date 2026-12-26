@@ -12,6 +12,40 @@ and draws the screen. In open-cgs2 mode three programs replace it:
 
 `supervisor.sh` keeps them running, along with Wi-Fi and DHCP.
 
+## Variants
+
+Known from three units; there may be others. The SoC, memory, screen, sensors, Wi-Fi and battery
+(1800 mAh) are the same on all of them.
+
+| | Writable root | Read-only root |
+|---|---|---|
+| Seen on firmware | 4.5.6_0167, 4.5.6_0181 | 4.5.6_0175 |
+| Storage | 4 GB eMMC (`mmcblk2`) | 475 MB raw NAND (`rkflash0`) |
+| `/` | 1.5 GB ext4 | 162 MB squashfs |
+| `/oem` | none | 79 MB ext2 |
+| `/userdata` | 1.9 GB ext2 | 146 MB ext2 |
+| Hardware watchdog | 21 s on 0181, disabled on 0167 | 21 s |
+
+None of them has swap. The firmware's adbd supports neither `exec-out` nor `shell -T`, and plain
+`adb shell` corrupts binary output; copy files with `adb pull`.
+
+### Bluetooth
+
+open-cgs2 does not use Bluetooth, and the kernel is built without it, but the Wi-Fi chip (Seekwave
+SV6160) has it and its driver exposes it to userspace. A passive LE scan worked this way on both
+variants (4.5.6_0181 and 4.5.6_0175), with Wi-Fi up on 5 GHz:
+
+- Opening `/dev/BTBOOT` starts Bluetooth and closing it stops it, without reloading the Wi-Fi
+  firmware.
+- `/dev/BTCMD` carries standard HCI commands and events, each with its H4 type byte, one command
+  per write. LE advertising reports arrive there too.
+- Any `ioctl` on `/dev/BTCMD` closes the port, including the terminal check a shell's `printf`
+  makes. Closing the file does not: the driver then drops the first reply after the next open, so
+  send an `ioctl` before closing.
+
+Listening 50 ms in every 100 lost no 640-byte pings sent every 20 ms, but the slowest took about
+115 ms, against 15 to 38 ms without the scan. Longer use and 2.4 GHz Wi-Fi are untested.
+
 ## Boot
 
 `/etc/init.d/S50launcher` sources the stock start script. open-cgs2's hook (see

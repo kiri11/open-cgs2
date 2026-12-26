@@ -98,7 +98,8 @@ Each boot counts itself in `/userdata/open-cgs2/bootcount`; the supervisor reset
   anyone on the network until open-cgs2 runs again.
 
 A boot that is not healthy after 5 minutes reboots, and `sensord` feeds the hardware watchdog, so
-a device that hangs restarts by itself. Back to open-cgs2 after the kill switch:
+a device that hangs restarts by itself, unless its firmware has the watchdog
+[disabled](hardware.md#variants). Back to open-cgs2 after the kill switch:
 
 ```bash
 adb shell 'rm -f /userdata/open-cgs2/stock /userdata/open-cgs2/bootcount; reboot'
